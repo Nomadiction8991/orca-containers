@@ -101,6 +101,10 @@
   .logv-results .msg { padding: 4px 0; }
   /* View switch, pinned header and the "All" overview tree. */
   #viewbar { display: flex; align-items: center; gap: var(--space-m); flex-wrap: wrap; margin: var(--space-l) 0 var(--space-s); }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--orca-border, rgba(127, 127, 127, .35)); border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--orca-muted-foreground, rgba(127, 127, 127, .6)); }
   .seg { display: inline-flex; }
   .seg button { border-radius: 0; margin-left: -1px; }
   .seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
