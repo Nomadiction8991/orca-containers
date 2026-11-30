@@ -163,7 +163,7 @@ describe('collapsed group summary', () => {
 
   // The header markup of one group, with only that group collapsed.
   async function head(panel, key, containers) {
-    return panel.run(`collapsed.clear(); collapsed.add(${JSON.stringify(key)}); renderTree(${JSON.stringify(overview(containers))}).split('<div class="tg-head').find((h) => h.includes('&#9656;'))`)
+    return panel.run(`expanded.clear(); for (const k of allGroupKeys()) if (k !== ${JSON.stringify(key)}) expanded.add(k); renderTree(${JSON.stringify(overview(containers))}).split('<div class="tg-head').find((h) => h.includes('&#9656;'))`)
   }
   const flags = (markup) => [...markup.matchAll(/class="flag (\w+)"[^>]*>([^<]*)</g)].map((m) => `${m[1]}:${m[2]}`)
 
@@ -181,7 +181,7 @@ describe('collapsed group summary', () => {
 
   test('adds no summary to an expanded group', async () => {
     const panel = await boot({})
-    const out = await panel.run(`collapsed.clear(); renderTree(${JSON.stringify(overview(sick))})`)
+    const out = await panel.run(`expanded.clear(); for (const k of ${JSON.stringify(KEYS)}) expanded.add(k); renderTree(${JSON.stringify(overview(sick))})`)
     assert.doesNotMatch(out, /tg-flags/)
   })
 })

@@ -101,6 +101,7 @@
   .logv-results .msg { padding: 4px 0; }
   /* View switch, pinned header and the "All" overview tree. */
   #viewbar { display: flex; align-items: center; gap: var(--space-m); flex-wrap: wrap; margin: var(--space-l) 0 var(--space-s); }
+  .tree-actions { flex-basis: 100%; display: flex; gap: var(--space-s); }
   .seg { display: inline-flex; }
   .seg button { border-radius: 0; margin-left: -1px; }
   .seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
@@ -196,7 +197,8 @@
   let pinned = null // { scope, name, sub, focusId, focusDone }: detail view opened from the overview
   let overview = null // latest colima.overview result
   let modeSeq = 0 // bumped on every view / pin change: stale async results are dropped
-  const collapsed = new Set() // group keys collapsed in the tree (panel memory only)
+  const expanded = new Set() // leaf group keys (worktrees / compose projects) expanded in the tree
+  const collapsedTop = new Set() // top-level group keys collapsed in the tree
   const SCOPED = new Set(['colima.state', 'colima.stats', 'colima.compose', 'colima.logs.follow', 'colima.logs.older', 'colima.logs.search', 'colima.logs.context', 'colima.logs.terminal', 'colima.action', 'colima.shell'])
   let followSeq = 0 // ordering token for logs.follow / search / stop, so a late follow or search cannot outlive a stop
   const overviewMode = () => view === 'all' && !pinned
@@ -680,9 +682,13 @@
   function renderViewBar() {
     const el = $('viewbar')
     const seg = (v, label) => `<button data-a="view" data-t="${v}" aria-pressed="${view === v}">${label}</button>`
-    const html = pinned
+    const allOpen = expanded.size > 0
+    const actions = !pinned && view === 'all'
+      ? `<div class="tree-actions"><button data-a="toggle-all" aria-pressed="${allOpen}" title="${allOpen ? 'Collapse all' : 'Expand all'}">${allOpen ? '&#9662; Collapse all' : '&#9656; Expand all'}</button></div>`
+      : ''
+    const html = (pinned
       ? `<button data-a="back">&larr; All</button><span class="pinned-name">${esc(pinned.name)}</span>${pinned.sub ? `<span class="sub">${esc(pinned.sub)}</span>` : ''}`
-      : `<div class="seg" role="group" aria-label="Container view">${seg('worktree', 'This worktree')}${seg('all', 'All')}</div>`
+      : `<div class="seg" role="group" aria-label="Container view">${seg('worktree', 'This worktree')}${seg('all', 'All')}</div>`) + actions
     if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html } // keeps focus across polls
   }
 
@@ -690,7 +696,8 @@
   const stIcon = (state) => (state === 'running' ? '<span class="st running" title="running">&#9655;</span>'
     : ['exited', 'created', 'dead'].includes(state) ? `<span class="st stopped" title="${esc(state)}"><i class="sq"></i></span>`
       : `<span class="st other" title="${esc(state)}">&#9680;</span>`)
-  const isOpen = (key) => !collapsed.has(key)
+  const isLeafGroup = (key) => key.startsWith('w:') || key.startsWith('o:')
+  const isOpen = (key) => (isLeafGroup(key) ? expanded.has(key) : !collapsedTop.has(key))
 
   // open = { kind, v, n, b } makes the element select a worktree / compose scope; cid also highlights a container.
   const openAttrs = (open, cid) => (open
@@ -1111,9 +1118,23 @@
   }
 
   function toggleGroup(key) {
-    if (collapsed.has(key)) collapsed.delete(key)
-    else collapsed.add(key)
+    const set = isLeafGroup(key) ? expanded : collapsedTop
+    if (set.has(key)) set.delete(key)
+    else set.add(key)
     render()
+  }
+
+  function allGroupKeys() {
+    const o = overview
+    if (!o) return []
+    const keys = []
+    for (const p of o.projects) {
+      for (const w of p.worktrees) keys.push(`w:${w.path}`)
+    }
+    if (o.other.projects.length) {
+      for (const g of o.other.projects) keys.push(`o:${encodeURIComponent(g.key)}`)
+    }
+    return keys
   }
 
   const LOGS_END_LABELS = { exited: 'Stopped (container exited)', idle: 'Stopped (panel was idle)', 'not-owned': 'Stopped (container left this worktree)', limit: 'Stopped (too many live logs)', error: 'Stopped (docker error)' }
@@ -1829,6 +1850,12 @@
     if (!b) return
     const { a, t } = b.dataset
     if (a === 'view') { setView(b.dataset.t); return }
+    if (a === 'toggle-all') {
+      if (expanded.size > 0) expanded.clear()
+      else for (const k of allGroupKeys()) expanded.add(k)
+      render()
+      return
+    }
     if (a === 'back') { leavePinned(); return }
     if (a === 'vm-start') { await startVm(b); return }
     if (a === 'vm-op') { await vmAction(b.dataset.c); return }
