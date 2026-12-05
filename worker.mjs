@@ -14,7 +14,7 @@ import { cleanupStaleDocker, PID_FILE } from './lib/logs/process.mjs'
 import { killSearch, searches, searchLogs } from './lib/logs/search.mjs'
 import { buildOverview } from './lib/overview.mjs'
 import { NOT_OWNED, orcaLists, ownedContainer, resetListsCache } from './lib/scope.mjs'
-import { logsHeightPref } from './lib/prefs.mjs'
+import { collapsedPref, logsHeightPref } from './lib/prefs.mjs'
 import { statsForScope } from './lib/stats.mjs'
 import { logsTerminal, shellTerminal } from './lib/terminal.mjs'
 import { resetPathCache } from './lib/worktree.mjs'
@@ -82,6 +82,9 @@ export default async function activate(orca) {
 
   // The log box height chosen in the panel, remembered like the view.
   handle('colima.logs.height', async (input) => logsHeightPref(orca, input))
+
+  // The collapsed groups of the "All" tree: read (and cleaned up) when the panel opens, then updated.
+  handle('colima.tree', async (input) => collapsedPref(orca, input))
 
   handle('colima.vm', async () => {
     // Contexts come and go (docker context create/rm): re-read them, and re-pick if the chosen one vanished.
