@@ -11,7 +11,7 @@ const script = html.match(/<script>([\s\S]*)<\/script>/)[1]
 const element = () => ({
   innerHTML: '', textContent: '', value: '', hidden: false, dataset: {}, style: {},
   classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-  contains: () => false, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, setAttribute() {}, appendChild() {}, focus() {}
+  contains: () => false, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, setAttribute() {}, appendChild() {}, append() {}, insertBefore() {}, remove() {}, focus() {}
 })
 
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)) }
@@ -163,7 +163,7 @@ describe('collapsed group summary', () => {
 
   // The header markup of one group, with only that group collapsed.
   async function head(panel, key, containers) {
-    return panel.run(`expanded.clear(); for (const k of allGroupKeys()) if (k !== ${JSON.stringify(key)}) expanded.add(k); renderTree(${JSON.stringify(overview(containers))}).split('<div class="tg-head').find((h) => h.includes('&#9656;'))`)
+    return panel.run(`collapsed.clear(); collapsed.add(${JSON.stringify(key)}); renderTree(${JSON.stringify(overview(containers))}).split('<div class="tg-head').find((h) => h.includes('&#9656;'))`)
   }
   const flags = (markup) => [...markup.matchAll(/class="flag (\w+)"[^>]*>([^<]*)</g)].map((m) => `${m[1]}:${m[2]}`)
 
@@ -181,7 +181,68 @@ describe('collapsed group summary', () => {
 
   test('adds no summary to an expanded group', async () => {
     const panel = await boot({})
-    const out = await panel.run(`expanded.clear(); for (const k of ${JSON.stringify(KEYS)}) expanded.add(k); renderTree(${JSON.stringify(overview(sick))})`)
+    const out = await panel.run(`collapsed.clear(); renderTree(${JSON.stringify(overview(sick))})`)
     assert.doesNotMatch(out, /tg-flags/)
+  })
+})
+
+describe('collapsing the All tree', () => {
+  const containers = [{ id: 'a', name: 'a', image: 'img', state: 'running', status: '', ports: '', marker: null }]
+  const group = { running: 1, total: 1, containers }
+  const overview = {
+    engineName: 'colima', error: null,
+    projects: [{ id: 'r', name: 'proj', running: 1, total: 1, worktrees: [{ path: '/w', name: 'wt', branch: 'main', ...group }] }],
+    other: { running: 1, total: 1, projects: [{ key: 'k', name: 'cmp', workdir: '/c', ...group }] },
+    individual: group
+  }
+  const open = async (saved) => {
+    const sent = []
+    const panel = await boot({
+      'colima.view': () => ({ view: 'all' }),
+      'colima.overview': () => overview,
+      'colima.vm': colima,
+      'colima.tree': (input) => { sent.push(input); return input.collapse || input.expand ? {} : { collapsed: saved } }
+    })
+    // Arrays made inside the panel's context are copied so that they compare with ones made here.
+    const changes = () => JSON.parse(JSON.stringify(sent.filter((i) => i.collapse || i.expand)))
+    const collapsedNow = async () => JSON.parse(await panel.run('JSON.stringify([...collapsed].sort())'))
+    const button = (a) => panel.$('viewbar').innerHTML.match(new RegExp(`data-a="${a}" aria-disabled="(\\w+)"`))?.[1]
+    const click = (a) => panel.run(`setCollapsed(groupKeys(overview)[${JSON.stringify(a === 'expand-all' ? 'all' : 'inner')}], ${a === 'collapse-all'})`)
+    return { panel, changes, collapsedNow, button, click }
+  }
+
+  test('starts with everything open', async () => {
+    const t = await open([])
+    assert.deepEqual(await t.collapsedNow(), [])
+    assert.equal(t.button('expand-all'), 'true')
+    assert.equal(t.button('collapse-all'), 'false')
+  })
+
+  test('restores the saved groups', async () => {
+    const t = await open(['w:/w'])
+    assert.deepEqual(await t.collapsedNow(), ['w:/w'])
+    assert.equal(t.button('expand-all'), 'false')
+  })
+
+  test('saves only what changed', async () => {
+    const t = await open([])
+    await t.panel.run("toggleGroup('p:r')")
+    await t.panel.run("toggleGroup('p:r')")
+    assert.deepEqual(t.changes(), [{ collapse: ['p:r'] }, { expand: ['p:r'] }])
+  })
+
+  test('collapse all keeps project and section names; expand all opens those too', async () => {
+    const t = await open(['other'])
+    await t.click('collapse-all')
+    assert.deepEqual(await t.collapsedNow(), ['o:k', 'other', 'w:/w'])
+    assert.equal(t.button('collapse-all'), 'true')
+    await t.click('expand-all')
+    assert.deepEqual(await t.collapsedNow(), [])
+  })
+
+  test('offers no bulk buttons outside the All view', async () => {
+    const t = await open([])
+    await t.panel.run("setView('worktree')")
+    assert.equal(t.button('expand-all'), undefined)
   })
 })

@@ -89,6 +89,7 @@
   .logv-search { display: flex; align-items: center; gap: var(--space-s); flex-wrap: wrap; margin-top: var(--space-s); }
   .logv-q { flex: 1 1 140px; min-width: 0; font: inherit; background: var(--orca-card); color: var(--orca-foreground); border: 1px solid var(--orca-border); border-radius: 4px; padding: 3px 6px; }
   button[aria-pressed] { min-width: 28px; }
+  .tree-actions button[aria-disabled="true"] { opacity: .45; cursor: default; }
   button[aria-pressed="true"], button.on, button[data-a="logs"][aria-expanded="true"], button[data-row="logs"][aria-expanded="true"] { background: rgba(88, 166, 255, .28); border-color: #58a6ff; color: var(--orca-foreground); font-weight: 700; box-shadow: inset 0 0 0 1px #58a6ff; }
   .logv-count { color: var(--orca-muted-foreground); font-size: 11px; }
   mark { background: rgba(210, 153, 34, .35); color: inherit; border-radius: 2px; }
@@ -197,8 +198,8 @@
   let pinned = null // { scope, name, sub, focusId, focusDone }: detail view opened from the overview
   let overview = null // latest colima.overview result
   let modeSeq = 0 // bumped on every view / pin change: stale async results are dropped
-  const expanded = new Set() // leaf group keys (worktrees / compose projects) expanded in the tree
-  const collapsedTop = new Set() // top-level group keys collapsed in the tree
+  const collapsed = new Set() // group keys collapsed in the tree; everything else is open. Remembered by the worker
+  const toggled = new Set() // keys changed here: a late saved list must not override them
   const SCOPED = new Set(['colima.state', 'colima.stats', 'colima.compose', 'colima.logs.follow', 'colima.logs.older', 'colima.logs.search', 'colima.logs.context', 'colima.logs.terminal', 'colima.action', 'colima.shell'])
   let followSeq = 0 // ordering token for logs.follow / search / stop, so a late follow or search cannot outlive a stop
   const overviewMode = () => view === 'all' && !pinned
@@ -682,22 +683,27 @@
   function renderViewBar() {
     const el = $('viewbar')
     const seg = (v, label) => `<button data-a="view" data-t="${v}" aria-pressed="${view === v}">${label}</button>`
-    const allOpen = expanded.size > 0
-    const actions = !pinned && view === 'all'
-      ? `<div class="tree-actions"><button data-a="toggle-all" aria-pressed="${allOpen}" title="${allOpen ? 'Collapse all' : 'Expand all'}">${allOpen ? '&#9662; Collapse all' : '&#9656; Expand all'}</button></div>`
+    const groups = !pinned && view === 'all' && overview && !overview.error ? groupKeys(overview) : null
+    const bulk = (a, label, enabled) => `<button data-a="${a}" aria-disabled="${!enabled}">${label}</button>`
+    const actions = groups && groups.all.length
+      ? `<div class="tree-actions">${bulk('expand-all', 'Expand all', groups.all.some((k) => collapsed.has(k)))}${bulk('collapse-all', 'Collapse all', groups.inner.some((k) => !collapsed.has(k)))}</div>`
       : ''
     const html = (pinned
       ? `<button data-a="back">&larr; All</button><span class="pinned-name">${esc(pinned.name)}</span>${pinned.sub ? `<span class="sub">${esc(pinned.sub)}</span>` : ''}`
       : `<div class="seg" role="group" aria-label="Container view">${seg('worktree', 'This worktree')}${seg('all', 'All')}</div>`) + actions
-    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html } // keeps focus across polls
+    if (el.dataset.html === html) return // keeps focus across polls
+    const held = document.activeElement && el.contains(document.activeElement) ? document.activeElement.dataset.a : null
+    el.innerHTML = html
+    el.dataset.html = html
+    const again = held === 'expand-all' || held === 'collapse-all' ? el.querySelector(`[data-a="${held}"]`) : null
+    if (again) again.focus({ preventScroll: true })
   }
 
   const runningText = (n) => `${n.running}/${n.total} running`
   const stIcon = (state) => (state === 'running' ? '<span class="st running" title="running">&#9655;</span>'
     : ['exited', 'created', 'dead'].includes(state) ? `<span class="st stopped" title="${esc(state)}"><i class="sq"></i></span>`
       : `<span class="st other" title="${esc(state)}">&#9680;</span>`)
-  const isLeafGroup = (key) => key.startsWith('w:') || key.startsWith('o:')
-  const isOpen = (key) => (isLeafGroup(key) ? expanded.has(key) : !collapsedTop.has(key))
+  const isOpen = (key) => !collapsed.has(key)
 
   // open = { kind, v, n, b } makes the element select a worktree / compose scope; cid also highlights a container.
   const openAttrs = (open, cid) => (open
@@ -1117,24 +1123,46 @@
     refresh()
   }
 
-  function toggleGroup(key) {
-    const set = isLeafGroup(key) ? expanded : collapsedTop
-    if (set.has(key)) set.delete(key)
-    else set.add(key)
+  // The keys of the groups in the tree. `inner` are worktrees and Compose projects: "Collapse all" closes only
+  // those, so the project and section names stay visible. "Expand all" opens `all`.
+  function groupKeys(o) {
+    const inner = []
+    const top = []
+    for (const p of o.projects) {
+      top.push(`p:${p.id}`)
+      for (const w of p.worktrees) inner.push(`w:${w.path}`)
+    }
+    if (o.other.projects.length) {
+      top.push('other')
+      for (const g of o.other.projects) inner.push(`o:${encodeURIComponent(g.key)}`)
+    }
+    if (o.individual.containers.length) top.push('individual')
+    return { inner, all: [...top, ...inner] }
+  }
+
+  // Collapses or expands the keys, and tells the worker only what changed.
+  function setCollapsed(keys, closed) {
+    const changed = keys.filter((k) => collapsed.has(k) !== closed)
+    if (!changed.length) return
+    for (const k of changed) {
+      if (closed) collapsed.add(k)
+      else collapsed.delete(k)
+      toggled.add(k)
+    }
+    request('colima.tree', closed ? { collapse: changed } : { expand: changed }).catch(() => {})
     render()
   }
 
-  function allGroupKeys() {
-    const o = overview
-    if (!o) return []
-    const keys = []
-    for (const p of o.projects) {
-      for (const w of p.worktrees) keys.push(`w:${w.path}`)
-    }
-    if (o.other.projects.length) {
-      for (const g of o.other.projects) keys.push(`o:${encodeURIComponent(g.key)}`)
-    }
-    return keys
+  const toggleGroup = (key) => setCollapsed([key], isOpen(key))
+
+  async function loadCollapsed() {
+    try {
+      const r = await request('colima.tree', {})
+      const saved = r && Array.isArray(r.collapsed) ? r.collapsed.filter((k) => !toggled.has(k)) : []
+      if (!saved.length) return
+      for (const k of saved) collapsed.add(k)
+      render()
+    } catch { /* everything open */ }
   }
 
   const LOGS_END_LABELS = { exited: 'Stopped (container exited)', idle: 'Stopped (panel was idle)', 'not-owned': 'Stopped (container left this worktree)', limit: 'Stopped (too many live logs)', error: 'Stopped (docker error)' }
@@ -1850,10 +1878,8 @@
     if (!b) return
     const { a, t } = b.dataset
     if (a === 'view') { setView(b.dataset.t); return }
-    if (a === 'toggle-all') {
-      if (expanded.size > 0) expanded.clear()
-      else for (const k of allGroupKeys()) expanded.add(k)
-      render()
+    if (a === 'expand-all' || a === 'collapse-all') {
+      if (overview) setCollapsed(groupKeys(overview)[a === 'expand-all' ? 'all' : 'inner'], a === 'collapse-all')
       return
     }
     if (a === 'back') { leavePinned(); return }
@@ -2250,6 +2276,7 @@
   } catch { /* events unavailable: the watcher keeps polling */ }
   // The remembered view decides what the first poll fetches.
   loadLogsHeight()
+  loadCollapsed()
   ;(async () => {
     try {
       const r = await request('colima.view', {})
